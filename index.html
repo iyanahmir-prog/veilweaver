@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Veilweaver</title>
+<style>
+html,body{margin:0;height:100%;background:#0d1b2a;overflow:hidden;font-family:"Avenir Next",system-ui,sans-serif;color:#f4fbff}
+canvas{width:100%;height:100%;display:block}
+#msg{position:fixed;left:0;right:0;bottom:calc(16px + env(safe-area-inset-bottom));text-align:center;font-size:18px;text-shadow:0 2px 8px #000;pointer-events:none;padding:0 12px}
+</style></head><body>
+<canvas id="c" onclick=""></canvas><video id="v" playsinline muted hidden></video>
+<div id="msg">Tap once to open the camera (v4)</div>
+<script>
+addEventListener('error',e=>{document.getElementById('msg').textContent='Error: '+(e.message||'a file did not load')+' (line '+(e.lineno||'?')+')'},true);
+</script>
+<script type="module">
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const M='https://storage.googleapis.com/mediapipe-models/';
+const c=document.getElementById('c'),x=c.getContext('2d'),v=document.getElementById('v'),msg=document.getElementById('msg');
+let hands,pose,W,H,hr=[],body=null,last=-1,held='',cand='',count=0,since=0,parts=[];
+
+addEventListener('click',start,{once:true});
+async function start(){
+ try{
+  msg.textContent='Opening camera…';
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}});
+  await v.play();
+  msg.textContent='Loading tracking, about 20 seconds…';
+  const T=await import(CDN+'/vision_bundle.mjs');
+  const files=await T.FilesetResolver.forVisionTasks(CDN+'/wasm');
+  const opt=p=>({baseOptions:{modelAssetPath:M+p,delegate:'GPU'},runningMode:'VIDEO'});
+  hands=await T.HandLandmarker.createFromOptions(files,{...opt('hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'),numHands:2});
+  pose=await T.PoseLandmarker.createFromOptions(files,opt('pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'));
+  requestAnimationFrame(loop);
+ }catch(e){msg.textContent='Could not start: '+e.message+'. Open this in Safari from an https link and allow the camera.';addEventListener('click',start,{once:true});}
+}
+
+// video coordinates to mirrored, screen-filling canvas coordinates
+function map(p){const s=Math.max(W/v.videoWidth,H/v.videoHeight),w=v.videoWidth*s,h=v.videoHeight*s;
+ return{x:(W-w)/2+(1-p.x)*w,y:(H-h)/2+p.y*h,v:p.visibility??1}}
+const d=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+
+function shape(h){
+ const up=[8,12,16,20].map(t=>d(h[t],h[0])>d(h[t-2],h[0])*1.15);
+ const th=d(h[4],h[17])>d(h[3],h[17])*1.12;
+ const n=up.filter(Boolean).length;
+ if(n===4)return'open';
+ if(n===0)return th&&h[4].y<h[2].y-d(h[0],h[9])*.35?'thumb':'fist';
+ if(n===1&&up[0])return'point';
+ if(n===2&&up[0]&&up[1])return'peace';
+ return'';
+}
+
+function detect(){
+ if(body){const[ls,rs,lw,rw]=[11,12,15,16].map(i=>body[i]);
+  const sw=d(ls,rs);
+  if(lw.v>.5&&rw.v>.5){
+   if(lw.y<body[0].y&&rw.y<body[0].y)return'sanctum';
+   // wrists swapped sides in front of the chest
+   if((lw.x-rw.x)*(ls.x-rs.x)<0&&Math.abs(lw.y-rw.y)<sw*.6&&lw.y>ls.y-sw*.3)return'ward';
+  }
+ }
+ if(hr.length===2&&d(hr[0][9],hr[1][9])<d(hr[0][0],hr[0][9])*2)return'mend';
+ return hr.length?shape(hr[0]):'';
+}
+
+function glow(p,r,col){const g=x.createRadialGradient(p.x,p.y,0,p.x,p.y,r);g.addColorStop(0,'#fff');g.addColorStop(.3,col);g.addColorStop(1,'transparent');x.fillStyle=g;x.beginPath();x.arc(p.x,p.y,r,0,7);x.fill()}
+function line(pts,w,col,close,fill){x.beginPath();pts.forEach((p,i)=>i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y));if(close)x.closePath();if(fill){x.fillStyle=fill;x.fill()}x.lineWidth=w;x.strokeStyle=col;x.lineJoin=x.lineCap='round';x.stroke()}
+function spark(p,col,vy=0){parts.push({x:p.x,y:p.y,vx:(Math.random()-.5)*9,vy:(Math.random()-.5)*9+vy,l:1,col})}
+
+// original outfit: teal storm coat, amber sash, high collar
+function outfit(){
+ const b=body;if(!b||b[11].v<.5||b[12].v<.5)return;
+ const ls=b[11],rs=b[12],sw=d(ls,rs),m=mid(ls,rs);
+ const hip=i=>b[i].v>.4?b[i]:{x:b[i-12].x,y:b[i-12].y+sw*1.5};
+ const lh=hip(23),rh=hip(24),out=(p,q,k)=>({x:p.x+(p.x-q.x)*k,y:p.y+(p.y-q.y)*k});
+ const hemL={x:out(lh,rh,.5).x,y:lh.y+sw},hemR={x:out(rh,lh,.5).x,y:rh.y+sw};
+ const neck={x:m.x,y:m.y+sw*.35};
+ for(const[s,h,hem]of[[ls,lh,hemL],[rs,rh,hemR]])
+  line([out(s,m,.15),neck,mid(lh,rh),hem,out(h,mid(lh,rh),.25)],4,'#ffb547',true,'rgba(14,92,105,.85)');
+ for(const[s,e,w]of[[11,13,15],[12,14,16]])if(b[e].v>.4){
+  const arm=b[w].v>.4?[b[s],b[e],b[w]]:[b[s],b[e]];
+  line(arm,sw*.3,'rgba(14,92,105,.85)');line(arm,3,'#ffb547')}
+ line([lh,rh],sw*.14,'#ffb547');
+ for(const[s,o]of[[ls,rs],[rs,ls]]){const e=out(s,o,-.28);
+  line([e,{x:e.x,y:m.y-sw*.28},neck],3,'#ffb547',true,'#123c4a')}
+}
+
+// original katana: sheathed at the left hip, grab with a fist, pull to draw, open hand to sheathe
+let sw_='sheathed',hold=null,openN=0,seen=0,ang=0,trail=[];
+function hipPose(){
+ if(!body||body[11].v<.5||body[12].v<.5)return null;
+ const w=d(body[11],body[12]),m=mid(body[11],body[12]);
+ const L=body[23].v>.3?body[23]:{x:m.x-w*.4,y:m.y+w*1.4},R=body[24].v>.3?body[24]:{x:m.x+w*.4,y:m.y+w*1.4};
+ const o=Math.sign(L.x-R.x)||-1,a=Math.atan2(.75,o*.66);
+ const p={x:L.x,y:L.y-w*.18};
+ return{p,a,w,grip:{x:p.x-Math.cos(a)*w*.35,y:p.y-Math.sin(a)*w*.35}};
+}
+function updateSword(t){
+ const k=hipPose(),w=k?k.w:W/4;
+ if(sw_==='sheathed'){
+  if(k){const h=hr.find(h=>d(h[9],k.grip)<w*.6&&shape(h)==='fist');if(h){sw_='grab';hold=h;seen=t}}
+ }else{
+  const h=hr.slice().sort((a,b)=>d(a[9],hold[9])-d(b[9],hold[9]))[0];
+  if(h&&d(h[9],hold[9])<w*2){hold=h;seen=t;openN=shape(h)==='open'?openN+1:0}
+  if(t-seen>1200||openN>12){sw_='sheathed';trail=[];openN=0;return}
+  if(sw_==='grab'&&k&&d(hold[9],k.grip)>w*.55){sw_='drawn';ang=Math.atan2(hold[5].y-hold[17].y,hold[5].x-hold[17].x)}
+ }
+ if(sw_!=='sheathed')hr=hr.filter(h=>h!==hold);
+}
+const bend=(q,L)=>-L*.09*q*q;
+function strip(L,from,to,top,bot){
+ x.beginPath();
+ for(let i=0;i<=20;i++){const q=from+(to-from)*i/20;x.lineTo(q*L,bend(q,L)+top)}
+ for(let i=20;i>=0;i--){const q=from+(to-from)*i/20;x.lineTo(q*L,bend(q,L)+bot)}
+ x.closePath();
+}
+function grad(y0,y1,...c){const g=x.createLinearGradient(0,y0,0,y1);c.forEach((v,i)=>g.addColorStop(i/(c.length-1),v));return g}
+function hilt(u){
+ // wrapped handle with ray-skin diamonds, end cap, petal guard and collar
+ x.fillStyle=grad(-u*.6,u*.6,'#5c0f1c','#b3243a','#3a0810');x.beginPath();x.roundRect(-u*7,-u*.6,u*6.8,u*1.2,u*.35);x.fill();
+ for(let i=0;i<7;i++){const c=-u*6.3+i*u*.9;line([{x:c-u*.45,y:0},{x:c,y:-u*.38},{x:c+u*.45,y:0},{x:c,y:u*.38}],u*.1,'#14080a',true,'#efe6cf')}
+ x.fillStyle=grad(-u*.7,u*.7,'#fff0b8','#b8862c','#5a3d0c');x.beginPath();x.roundRect(-u*7.6,-u*.7,u*.8,u*1.4,u*.3);x.fill();
+ for(let i=0;i<8;i++){const a=i*.785;x.beginPath();x.ellipse(Math.cos(a)*u*.35,Math.sin(a)*u*1.05,u*.28,u*.42,0,0,7);x.fill()}
+ x.fillStyle='#1b1b22';x.beginPath();x.ellipse(0,0,u*.3,u*1.05,0,0,7);x.fill();x.lineWidth=u*.14;x.strokeStyle='#e8c56a';x.stroke();
+ x.fillStyle=grad(-u*.55,u*.55,'#fff0b8','#a8761f');x.fillRect(u*.25,-u*.52,u*.9,u*1.04);
+}
+function katana(p,a,L,sheathed){
+ const u=L/22;x.save();x.translate(p.x,p.y);x.rotate(a);
+ if(Math.cos(a)<0)x.scale(1,-1);
+ if(sheathed){
+  strip(L,0,1.03,-u*.75,u*.75);x.fillStyle=grad(-u*2,u,'#5b5f73','#08080d','#262838');x.fill();
+  strip(L,.02,1,-u*.5,-u*.28);x.fillStyle='rgba(255,255,255,.35)';x.fill();
+  x.fillStyle='#d9ad4e';for(const q of[0,.99])x.fillRect(q*L,bend(q,L)-u*.82,u*.8,u*1.64);
+  line([{x:L*.16,y:-u*.8},{x:L*.19,y:u*.8},{x:L*.23,y:u*2.6}],u*.35,'#b3243a');
+ }else{
+  strip(L,.04,.9,-u*.45,u*.5);x.fillStyle=grad(-u*2,u*.5,'#ffffff','#7d8797','#eef3fb','#aab4c4');x.fill();
+  x.beginPath();x.moveTo(L*.89,bend(.89,L)-u*.45);x.quadraticCurveTo(L*.97,bend(.97,L)-u*.4,L*1.02,bend(1.02,L)-u*.45);x.quadraticCurveTo(L*.97,bend(.97,L)+u*.5,L*.89,bend(.89,L)+u*.5);x.fillStyle='#e9eff8';x.fill();
+  x.beginPath();for(let i=0;i<=60;i++){const q=.05+i/60*.88;x.lineTo(q*L,bend(q,L)+u*(.12+Math.sin(i*.9)*.09))}x.lineWidth=u*.09;x.strokeStyle='#fff';x.stroke();
+  strip(L,.05,.86,-u*.2,-u*.09);x.fillStyle='rgba(40,50,70,.55)';x.fill();
+ }
+ hilt(u);x.restore();
+}
+function drawSword(t){
+ const k=hipPose();
+ if(sw_!=='drawn'){if(k)katana(k.p,k.a,k.w*2.1,true);trail=[];return}
+ const h=hold,S=d(h[0],h[9]),w=k?k.w:S*3,L=w*2.3;
+ const goal=Math.atan2(h[5].y-h[17].y,h[5].x-h[17].x);
+ ang+=Math.atan2(Math.sin(goal-ang),Math.cos(goal-ang))*.6;
+ const g=mid(h[0],h[9]),p={x:g.x+Math.cos(ang)*S*.7,y:g.y+Math.sin(ang)*S*.7};
+ if(k){const a=k.a,u=w*2.1/22;x.save();x.translate(k.p.x,k.p.y);x.rotate(a);if(Math.cos(a)<0)x.scale(1,-1);strip(w*2.1,0,1.03,-u*.75,u*.75);x.fillStyle='#14141c';x.fill();x.restore()}
+ const at=q=>{const y=bend(q,L)*(Math.cos(ang)<0?-1:1);return{x:p.x+Math.cos(ang)*q*L-Math.sin(ang)*y,y:p.y+Math.sin(ang)*q*L+Math.cos(ang)*y}};
+ trail.push({a:at(.3),b:at(1),t});trail=trail.filter(s=>t-s.t<260);
+ x.globalCompositeOperation='lighter';
+ for(let i=1;i<trail.length;i++){const m=trail[i-1],n=trail[i],move=d(m.b,n.b);if(move<S*.12)continue;
+  x.globalAlpha=Math.max(0,1-(t-n.t)/260)*Math.min(1,move/S);
+  x.beginPath();[m.a,m.b,n.b,n.a].forEach(q=>x.lineTo(q.x,q.y));x.fillStyle='rgba(255,60,110,.75)';x.fill();
+  line([m.b,n.b],6,'#fff')}
+ x.globalAlpha=1;x.globalCompositeOperation='source-over';
+ katana(p,ang,L,false);
+}
+
+function effects(t){
+ const h=hr[0],S=h?d(h[0],h[9]):80,age=(t-since)/1000,grow=Math.min(1,age/1.5);
+ const torso=body?mid(body[11],body[12]):{x:W/2,y:H/2},sw=body?d(body[11],body[12]):W/4;
+ if(held==='open'&&h){const p=h[9];glow(p,S*(.6+grow*1.4),'#ff8a2a');spark(p,'#ffd27a',-3)}
+ if(held==='fist'&&h){for(let i=0;i<3;i++){const k=(age*1.4+i/3)%1;x.globalAlpha=1-k;x.beginPath();x.arc(h[9].x,h[9].y,S*(1+k*5),0,7);x.lineWidth=8;x.strokeStyle='#7de3ff';x.stroke()}x.globalAlpha=1;glow(h[9],S,'#2fb6ff')}
+ if(held==='point'&&h){const a=h[8],dx=a.x-h[5].x,dy=a.y-h[5].y,n=Math.hypot(dx,dy)||1,e={x:a.x+dx/n*W*2,y:a.y+dy/n*W*2};
+  x.shadowColor='#c77dff';x.shadowBlur=30;line([a,e],26*grow+6,'#c77dff');line([a,e],8,'#fff');x.shadowBlur=0;glow(a,S*.8,'#c77dff')}
+ if(held==='peace'&&h){for(let i=0;i<7;i++){const a=age*3+i*6.283/7,r=S*2,p={x:h[9].x+Math.cos(a)*r,y:h[9].y+Math.sin(a)*r};
+  line([{x:p.x,y:p.y-22},{x:p.x+9,y:p.y},{x:p.x,y:p.y+22},{x:p.x-9,y:p.y}],2,'#fff',true,'#63f5d2')}}
+ if(held==='thumb'){const p={x:torso.x+sw*1.1,y:torso.y-sw+Math.sin(t/300)*15},f=1+Math.sin(t/90)*.25,r=sw*.6*grow;
+  for(const s of[-1,1])line([p,{x:p.x+s*r*1.5*f,y:p.y-r},{x:p.x+s*r*f,y:p.y+r*.3},{x:p.x+s*r*.7*f,y:p.y+r}],3,'#fff3b0',true,'rgba(255,196,80,.65)');
+  glow(p,r*.6,'#ffd75e')}
+ if(held==='mend'){glow(torso,sw*1.6*grow+20,'rgba(90,255,170,.45)');
+  for(let i=0;i<4;i++){const k=(age*.6+i/4)%1;x.beginPath();x.ellipse(torso.x,torso.y+sw*2-k*sw*3.5,sw,sw*.22,0,0,7);x.lineWidth=5;x.strokeStyle='#8dffc4';x.stroke()}
+  spark({x:torso.x+(Math.random()-.5)*sw*2,y:torso.y+Math.random()*sw},'#c8ffd9',-6)}
+ if(held==='ward'){const pts=[...Array(6)].map((_,i)=>({x:torso.x+Math.cos(i*1.047+age)*sw*1.5,y:torso.y+sw*.4+Math.sin(i*1.047+age)*sw*1.5}));line(pts,8,'#9fd8ff',true,'rgba(70,150,255,.28)')}
+}
+
+const NAMES={open:'Ember Orb',fist:'Pulse Breaker',point:'Violet Lance',peace:'Glass Petals',thumb:'Lantern Moth',mend:'Mend (healing)',ward:'Hex Ward',sanctum:'Starfall Sanctum'};
+function loop(t){
+ const dpr=Math.min(devicePixelRatio,2),w=Math.round(innerWidth*dpr),h=Math.round(innerHeight*dpr);
+ if(c.width!==w||c.height!==h){c.width=w;c.height=h}W=w;H=h;
+ if(v.currentTime!==last&&v.videoWidth){last=v.currentTime;
+  hr=hands.detectForVideo(v,t).landmarks.map(l=>l.map(map));
+  const p=pose.detectForVideo(v,t).landmarks[0];
+  // smoothing so the coat does not jitter
+  body=p?p.map(map).map((q,i)=>body?{x:body[i].x*.4+q.x*.6,y:body[i].y*.4+q.y*.6,v:q.v}:q):null;
+  updateSword(t);
+  const g=detect();if(g===cand)count++;else{cand=g;count=0}
+  if(count>=3&&held!==g){held=g;since=t;if(g&&navigator.vibrate)navigator.vibrate(30)}
+ }
+ const a=map({x:1,y:0}),b=map({x:0,y:1});
+ x.save();x.translate(b.x,a.y);x.scale(-1,1);x.drawImage(v,0,0,b.x-a.x,b.y-a.y);x.restore();
+ if(held==='sanctum'){x.fillStyle='rgba(20,8,60,.6)';x.fillRect(0,0,W,H);for(let i=0;i<70;i++){const k=(t/1400+i*.137)%1,p={x:(i*197)%W,y:k*H};line([p,{x:p.x-14,y:p.y-34}],3,'#cbb8ff');if(i%9===0)glow(p,18,'#8f6bff')}}
+ outfit();
+ drawSword(t);
+ x.globalCompositeOperation='lighter';
+ effects(t);
+ parts=parts.filter(p=>p.l>0).slice(-250);
+ for(const p of parts){p.x+=p.vx;p.y+=p.vy;p.l-=.03;x.globalAlpha=Math.max(0,p.l);x.fillStyle=p.col;x.fillRect(p.x,p.y,6,6)}
+ x.globalAlpha=1;x.globalCompositeOperation='source-over';
+ msg.textContent=sw_==='grab'?'Got it, now pull':sw_==='drawn'&&!held?'Slash! Open your hand to sheathe':NAMES[held]||(!body?'Step back so I can see your body':!hr.length?'Show me your hands':'Open hand, fist, point, peace, thumbs up, hands together, cross arms, both hands up');
+ requestAnimationFrame(loop);
+}
+</script></body></html>
